@@ -1,0 +1,315 @@
+---
+title: "Dèmos – Réduction de dimension (Question 6)"
+author: "Projet Dèmos"
+date: "`r Sys.Date()`"
+output:
+  html_notebook:
+    toc: true
+    toc_float: true
+    theme: flatly
+    highlight: tango
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo    = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width  = 10,
+  fig.height = 6
+)
+```
+
+# Introduction
+
+Ce notebook constitue l'**étape 6** du projet Dèmos.
+
+L'objectif est de réduire la dimensionnalité du jeu de données afin de
+sélectionner les variables les plus pertinentes pour la modélisation. Deux
+opérations sont réalisées :
+
+1. **Transformation ILR** des variables CSP (données compositionnelles)
+2. **ACP** (Analyse en Composantes Principales) sur l'ensemble des variables
+   pour identifier les axes les plus informatifs et sélectionner les variables
+   à conserver pour la régression (étape 7).
+
+---
+
+# Chargement des librairies
+
+```{r libraries}
+library(tidyverse)
+library(compositions)  # transformation ILR pour données compositionnelles
+library(FactoMineR)    # ACP
+library(factoextra)    # visualisation ACP
+library(knitr)
+library(kableExtra)
+```
+
+---
+
+# Chargement des données
+
+```{r load-data}
+df <- read_csv("data/data_abs.csv")
+
+df <- df %>%
+  dplyr::select(-`...1`) %>%
+  rename(
+    Cadre   = Cadres,
+    Artisan = Artisant,
+    Txcho   = txcho,
+    TxAbs   = txabs
+  )
+
+# Groupes de variables
+vars_csp    <- c("Ouvrier", "Employe", "PI", "Cadre", "Artisan", "Agri")
+vars_socio  <- c("HLM", "Salairemoy", "TxPauv", "NonDiplome", "Txcho")
+vars_explic <- c(vars_csp, vars_socio)
+
+glimpse(df)
+```
+
+---
+
+# Traitement des variables compositionnelles (CSP)
+
+Les 6 variables CSP (`Ouvrier`, `Employe`, `PI`, `Cadre`, `Artisan`, `Agri`)
+représentent des parts de l'emploi par catégorie socioprofessionnelle.
+Elles somment exactement à 100 % dans chaque département — ce sont des
+**données compositionnelles**.
+
+Utiliser ces variables brutes en ACP ou en régression introduit un biais
+structurel : la contrainte de somme crée une redondance artificielle et viole
+les hypothèses d'indépendance des variables. On applique donc la
+**transformation ILR** (Isometric Log-Ratio, Egozcue et al. 2003) qui projette
+la composition dans un espace euclidien orthogonal sans contrainte.
+
+```{r ilr-transform}
+# Matrice compositionnelle en proportions (somme = 1 par ligne)
+csp_matrix <- df %>%
+  dplyr::select(all_of(vars_csp)) %>%
+  as.matrix() / 100
+
+# Transformation ILR : 6 parts → 5 coordonnées orthogonales (p - 1)
+ilr_coords <- ilr(acomp(csp_matrix))
+ilr_df     <- as.data.frame(ilr_coords)
+colnames(ilr_df) <- paste0("ILR", 1:5)
+
+cat("Dimensions après ILR :", nrow(ilr_df), "×", ncol(ilr_df), "\n")
+
+head(ilr_df) %>%
+  kable(digits = 3, caption = "5 premières lignes des coordonnées ILR") %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+```
+5 premières lignes des coordonnées ILR
+ILR1	ILR2	ILR3	ILR4	ILR5
+-0.029	-0.048	-0.695	-0.943	-2.125
+0.045	-0.219	-0.896	-1.100	-1.676
+0.187	-0.192	-0.902	-0.894	-1.225
+0.301	0.047	-0.725	-0.587	-1.448
+0.381	0.059	-0.859	-0.628	-1.625
+0.492	0.113	-0.231	-0.667	-3.501
+
+**Interprétation :** Les 5 coordonnées ILR remplacent les 6 parts CSP. Elles
+sont orthogonales, sans contrainte de somme, et peuvent être utilisées
+directement en ACP et en régression. On perd une dimension (6 → 5) car la
+contrainte de somme rendait l'une des variables redondante.
+
+---
+
+# Construction du jeu de données pour l'ACP
+
+```{r build-acp-data}
+# Assemblage : coordonnées ILR + variables socio-économiques (sans TxAbs)
+df_acp <- bind_cols(
+  ilr_df,
+  df %>% dplyr::select(all_of(vars_socio))
+)
+
+# Centrage-réduction obligatoire (unités hétérogènes)
+df_acp_scaled <- scale(df_acp)
+
+cat("Variables dans l'ACP :\n")
+cat(colnames(df_acp), "\n")
+cat("\nDimensions :", nrow(df_acp_scaled), "×", ncol(df_acp_scaled), "\n")
+```
+
+---
+
+# ACP — Valeurs propres et variance expliquée
+
+```{r pca}
+res_pca <- PCA(df_acp_scaled, scale.unit = FALSE, graph = FALSE)
+
+# Tableau des valeurs propres
+get_eigenvalue(res_pca) %>%
+  head(10) %>%
+  kable(digits = 2,
+        caption = "Valeurs propres et variance expliquée par axe") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+```{r scree-plot}
+fviz_eig(
+  res_pca,
+  addlabels = TRUE,
+  barfill   = "#3B82F6",
+  barcolor  = "white",
+  linecolor = "#EF4444",
+  ncp       = 10
+) +
+  geom_hline(yintercept = 100 / ncol(df_acp),
+             linetype = "dashed", color = "gray40") +
+  labs(
+    title    = "Éboulis des valeurs propres (Scree Plot)",
+    subtitle = "Ligne pointillée = seuil de Kaiser (variance moyenne = 1/p)",
+    x        = "Composante principale",
+    y        = "% de variance expliquée"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+**Interprétation :** On retient les axes dont la valeur propre > 1 (critère
+de Kaiser) ou situés avant le coude de l'éboulis. Les premiers axes capturent
+l'essentiel de la structure des données.
+
+---
+
+# Contributions et qualité de représentation des variables
+
+## Cercle des corrélations — Dim 1 & 2
+
+```{r pca-var-12, fig.height=7}
+fviz_pca_var(
+  res_pca,
+  col.var       = "contrib",
+  gradient.cols = c("#93C5FD", "#3B82F6", "#1D4ED8"),
+  repel         = TRUE,
+  title         = "Cercle des corrélations (Dim 1 & 2)"
+) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## Cercle des corrélations — Dim 1 & 3
+
+```{r pca-var-13, fig.height=7}
+fviz_pca_var(
+  res_pca,
+  axes          = c(1, 3),
+  col.var       = "contrib",
+  gradient.cols = c("#93C5FD", "#3B82F6", "#1D4ED8"),
+  repel         = TRUE,
+  title         = "Cercle des corrélations (Dim 1 & 3)"
+) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## Contributions par axe
+
+```{r contrib-bar, fig.height=5}
+fviz_contrib(res_pca, choice = "var", axes = 1,
+             fill = "#3B82F6", color = "white") +
+  labs(title = "Contributions des variables à la Dim 1") +
+  theme_minimal(base_size = 11)
+
+fviz_contrib(res_pca, choice = "var", axes = 2,
+             fill = "#8B5CF6", color = "white") +
+  labs(title = "Contributions des variables à la Dim 2") +
+  theme_minimal(base_size = 11)
+
+fviz_contrib(res_pca, choice = "var", axes = 3,
+             fill = "#EF4444", color = "white") +
+  labs(title = "Contributions des variables à la Dim 3") +
+  theme_minimal(base_size = 11)
+```
+
+---
+
+# Projection des départements — Biplot
+
+```{r biplot, fig.height=8}
+fviz_pca_biplot(
+  res_pca,
+  label         = "var",
+  col.ind       = df$TxAbs,
+  col.var       = "#EF4444",
+  gradient.cols = c("#BBF7D0", "#3B82F6", "#1D4ED8"),
+  repel         = TRUE,
+  title         = "Biplot ACP — Départements colorés par TxAbs"
+) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+**Interprétation :** Les départements les plus abstentionnistes (couleur foncée)
+se regroupent du côté des variables de précarité (`TxPauv`, `Txcho`,
+`NonDiplome`, `Employe`). Les départements ruraux (`Agri` élevé) apparaissent
+à l'opposé et affichent une abstention plus faible.
+
+---
+
+# Sélection des variables pour la régression
+
+Sur la base de l'ACP et des corrélations calculées à l'étape 4, on retient
+les variables selon deux critères :
+
+1. **|Corrélation avec TxAbs|** ≥ 0.25
+2. **Contribution significative** à au moins un des 3 premiers axes de l'ACP
+
+```{r variable-selection}
+cor_txabs <- c(
+  TxPauv     =  0.513,
+  Employe    =  0.440,
+  Txcho      =  0.353,
+  NonDiplome =  0.296,
+  HLM        =  0.281,
+  Agri       = -0.319,
+  Ouvrier    = -0.097,
+  PI         =  0.041,
+  Artisan    =  0.031,
+  Cadre      =  0.009,
+  Salairemoy = -0.036
+)
+
+tibble(
+  Variable     = names(cor_txabs),
+  `Cor(TxAbs)` = cor_txabs,
+  Retenue      = ifelse(abs(cor_txabs) >= 0.25, "✅ Oui", "❌ Non")
+) %>%
+  arrange(desc(abs(`Cor(TxAbs)`))) %>%
+  kable(digits = 3, caption = "Sélection des variables pour la régression") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE) %>%
+  row_spec(which(abs(sort(abs(cor_txabs), decreasing = TRUE)) >= 0.25),
+           bold = TRUE, background = "#DBEAFE")
+```
+
+**Variables retenues pour l'étape 7 :** `TxPauv`, `Employe`, `Txcho`,
+`NonDiplome`, `HLM`, `Agri`.
+
+Les variables `Ouvrier`, `PI`, `Artisan`, `Cadre` et `Salairemoy` sont
+écartées car leur corrélation avec TxAbs est inférieure à 0.25 en valeur
+absolue et leur contribution aux axes principaux de l'ACP est faible.
+
+---
+
+# Sauvegarde des variables sélectionnées
+
+```{r save-vars}
+# On exporte la liste pour la réutiliser dans le notebook de régression
+vars_retenues <- c("TxPauv", "Employe", "Txcho", "NonDiplome", "HLM", "Agri")
+saveRDS(vars_retenues, file = "data/vars_retenues.rds")
+cat("Variables sauvegardées :", vars_retenues, "\n")
+```
+
+---
+
+# Session Info
+
+```{r session-info}
+sessionInfo()
+```

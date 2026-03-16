@@ -1,0 +1,426 @@
+---
+title: "Dèmos - Analyse Exploratoire de l'Abstention Électorale (2017)"
+author: "Projet Dèmos"
+date: "`r Sys.Date()`"
+output:
+  html_notebook:
+    toc: true
+    toc_float: true
+    theme: flatly
+    highlight: tango
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo    = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width  = 10,
+  fig.height = 6
+)
+```
+
+# Introduction
+
+Ce notebook constitue l'**étape 4** du projet Dèmos. L'objectif est de réaliser
+une analyse exploratoire complète des données de l'enquête sur la participation
+électorale (2017) enrichies de variables socio-économiques départementales.
+
+**Problématique :** Quels sont les facteurs socio-économiques qui influencent le
+taux d'abstention aux élections présidentielles françaises de 2017 ?
+
+---
+
+# Chargement des librairies
+
+```{r libraries}
+library(tidyverse)
+library(ggcorrplot)
+library(GGally)
+library(scales)
+library(knitr)
+library(kableExtra)
+```
+
+---
+
+# Chargement et nettoyage des données
+
+```{r load-data}
+df <- read_csv("data/data_abs.csv")
+
+# La 1ère colonne est un index sans nom -> readr la nomme "...1"
+df <- df %>% dplyr::select(-`...1`)
+
+# Harmonisation des noms
+df <- df %>% rename(
+  Cadre   = Cadres,
+  Artisan = Artisant,
+  Txcho   = txcho,
+  TxAbs   = txabs
+)
+
+glimpse(df)
+```
+
+---
+
+# Définition des variables
+
+```{r define-vars}
+# Colonnes identifiantes
+cols_id <- c("Department", "Code")
+
+# Variable cible
+var_cible <- "TxAbs"
+
+# Variables CSP (compositionnelles — somme ~ 100 %)
+vars_csp <- c("Ouvrier", "Employe", "PI", "Cadre", "Artisan", "Agri")
+
+# Autres variables explicatives
+vars_socio <- c("HLM", "Salairemoy", "TxPauv", "NonDiplome", "Txcho")
+
+# Toutes les variables explicatives
+vars_explic <- c(vars_csp, vars_socio)
+
+# DataFrame numérique (explicatives + cible)
+vars_num <- df %>% dplyr::select(all_of(c(vars_explic, var_cible)))
+```
+
+---
+
+# Statistiques descriptives univariées
+
+## Tableau récapitulatif
+
+```{r stats-univariees}
+vars_num %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "Valeur") %>%
+  group_by(Variable) %>%
+  summarise(
+    N            = n(),
+    Moyenne      = round(mean(Valeur,   na.rm = TRUE), 2),
+    Médiane      = round(median(Valeur, na.rm = TRUE), 2),
+    `Écart-type` = round(sd(Valeur,     na.rm = TRUE), 2),
+    Min          = round(min(Valeur,    na.rm = TRUE), 2),
+    Max          = round(max(Valeur,    na.rm = TRUE), 2),
+    `% NA`       = round(mean(is.na(Valeur)) * 100, 1)
+  ) %>%
+  kable(caption = "Statistiques descriptives – toutes variables numériques") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE)
+```
+
+**Interprétation :** Le taux d'abstention (`TxAbs`) présente une moyenne
+d'environ 20 % avec une certaine dispersion entre
+départements, ce qui justifie l'analyse des facteurs explicatifs.
+
+---
+
+## Distributions — Histogrammes
+
+```{r histogrammes, fig.height=10}
+vars_num %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "Valeur") %>%
+  ggplot(aes(x = Valeur, fill = Variable)) +
+  geom_histogram(bins = 20, color = "white", show.legend = FALSE) +
+  facet_wrap(~Variable, scales = "free", ncol = 3) +
+  scale_fill_viridis_d() +
+  labs(
+    title    = "Distribution de chaque variable socio-économique",
+    subtitle = "Données départementales – France métropolitaine (2017)",
+    x = NULL, y = "Fréquence"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+**Interprétation :** `Agri` présente une forte asymétrie droite — quelques
+départements ruraux concentrent une part élevée d'agriculteurs. `Cadre` est
+également asymétrique, reflétant la concentration des cadres dans les grandes
+métropoles. Les variables de précarité (`TxPauv`, `NonDiplome`, `Txcho`) ont
+des distributions plus étalées.
+
+---
+
+## Boxplots — Détection des outliers
+
+```{r boxplots, fig.height=10}
+vars_num %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "Valeur") %>%
+  ggplot(aes(x = Variable, y = Valeur, fill = Variable)) +
+  geom_boxplot(outlier.colour = "red", outlier.shape = 21,
+               show.legend = FALSE) +
+  facet_wrap(~Variable, scales = "free", ncol = 3) +
+  scale_fill_viridis_d() +
+  labs(
+    title    = "Boxplots des variables socio-économiques",
+    subtitle = "Les points rouges indiquent des valeurs potentiellement aberrantes",
+    x = NULL, y = NULL
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"),
+        axis.text.x = element_blank())
+```
+
+**Interprétation :** Des outliers apparaissent sur `Agri` (départements très
+ruraux), `Cadre` (Paris et petite couronne), 'TxAbs'(Haute Corse par exemple), 'TxPauv' En Seine-Saint-Denis, 'Salairemoy' en 'Hauts-de-Seine', etc ...
+
+---
+
+# Focus sur la variable cible : TxAbs
+
+```{r txabs-detail}
+p1 <- ggplot(df, aes(x = TxAbs)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 20,
+                 fill = "#3B82F6", color = "white", alpha = 0.7) +
+  geom_density(color = "#1E40AF", linewidth = 1.2) +
+  geom_vline(aes(xintercept = mean(TxAbs)), color = "red",
+             linetype = "dashed", linewidth = 1) +
+  annotate("text",
+           x     = mean(df$TxAbs) + 1,
+           y     = max(density(df$TxAbs)$y) * 0.85,
+           label = paste0("Moy. = ", round(mean(df$TxAbs), 1), " %"),
+           color = "red", size = 3.5) +
+  labs(title = "Distribution du taux d'abstention (TxAbs)",
+       x = "Taux d'abstention (%)", y = "Densité") +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+
+p2 <- df %>%
+  slice_max(TxAbs, n = 10) %>%
+  ggplot(aes(x = reorder(Department, TxAbs), y = TxAbs, fill = TxAbs)) +
+  geom_col(show.legend = FALSE) +
+  geom_text(aes(label = round(TxAbs, 1)), hjust = -0.2, size = 3.5) +
+  coord_flip() +
+  scale_fill_gradient(low = "#93C5FD", high = "#1D4ED8") +
+  labs(title = "Top 10 — Départements les plus abstentionnistes",
+       x = NULL, y = "Taux d'abstention (%)") +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+
+p3 <- df %>%
+  slice_min(TxAbs, n = 10) %>%
+  ggplot(aes(x = reorder(Department, -TxAbs), y = TxAbs, fill = TxAbs)) +
+  geom_col(show.legend = FALSE) +
+  geom_text(aes(label = round(TxAbs, 1)), hjust = -0.2, size = 3.5) +
+  coord_flip() +
+  scale_fill_gradient(low = "#BBF7D0", high = "#15803D") +
+  labs(title = "Top 10 — Départements les moins abstentionnistes",
+       x = NULL, y = "Taux d'abstention (%)") +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+
+print(p1)
+print(p2)
+print(p3)
+```
+
+---
+
+# Analyse bivariée — TxAbs vs variables explicatives
+
+## Nuages de points avec droite de régression
+
+```{r scatterplots, fig.height=12}
+df %>%
+  pivot_longer(cols = all_of(vars_explic),
+               names_to  = "Variable",
+               values_to = "Valeur") %>%
+  ggplot(aes(x = Valeur, y = TxAbs)) +
+  geom_point(alpha = 0.6, color = "#3B82F6", size = 1.8) +
+  geom_smooth(method = "lm", color = "#EF4444", se = TRUE, linewidth = 1) +
+  facet_wrap(~Variable, scales = "free_x", ncol = 3) +
+  labs(
+    title    = "Relation entre TxAbs et chaque variable socio-économique",
+    subtitle = "Droite de régression linéaire (rouge) avec IC à 95 %",
+    x = "Valeur de la variable",
+    y = "Taux d'abstention (%)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+**Interprétation :**
+
+- **Relations positives avec TxAbs** : `TxPauv`, `NonDiplome`, `Txcho`, `HLM`, 'Employe',
+  — la précarité sociale est clairement associée à une plus forte abstention.
+- **Relations négatives avec TxAbs** :  `Cadre`, 'Salairemoy' , 'Agri'
+  — les zones plus aisées ou plus qualifiées participent davantage et les agriculteurs aussi           apparement
+- **Relations peu claires** : 'Pi', `Artisan` — comportements hétérogènes.
+
+---
+
+## Matrice de corrélation
+
+```{r correlation-matrix, fig.height=8}
+cor_matrix <- vars_num %>%
+  cor(use = "pairwise.complete.obs")
+
+ggcorrplot(
+  cor_matrix,
+  method   = "circle",
+  type     = "lower",
+  lab      = TRUE,
+  lab_size = 3,
+  colors   = c("#EF4444", "white", "#3B82F6"),
+  title    = "Matrice de corrélation – Variables socio-économiques et TxAbs",
+  ggtheme  = theme_minimal(base_size = 11)
+) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+**Interprétation :**
+
+- `TxPauv`, `NonDiplome` et `Txcho` sont très corrélés entre eux : ils forment
+  un **axe latent de précarité sociale** — à traiter par réduction de dimension.
+- `Cadre` et `Salairemoy` sont négativement corrélés à cet axe.
+- Les CSP présentent des corrélations négatives entre elles, cohérentes avec
+  leur nature compositionnelle (somme ≈ 100 %).
+
+---
+
+## Classement des corrélations avec TxAbs
+
+```{r correlation-rank}
+cor_vals <- cor_matrix["TxAbs", vars_explic]
+cor_df <- tibble(
+  Variable    = names(cor_vals),
+  Corrélation = as.numeric(cor_vals)
+) %>% arrange(desc(Corrélation))
+
+cor_df %>%
+  ggplot(aes(x = reorder(Variable, Corrélation), y = Corrélation,
+             fill = Corrélation)) +
+  geom_col(show.legend = FALSE) +
+  geom_text(aes(label = round(Corrélation, 2)),
+            hjust = ifelse(cor_df$Corrélation >= 0, -0.2, 1.2),
+            size  = 3.5) +
+  coord_flip() +
+  scale_fill_gradient2(low = "#EF4444", mid = "white", high = "#3B82F6",
+                       midpoint = 0) +
+  ylim(-1, 1) +
+  labs(title = "Corrélations de Pearson avec TxAbs",
+       x = NULL, y = "Coefficient de corrélation") +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+---
+
+# Pairplot — Variables clés
+
+```{r pairplot, fig.height=8}
+df %>%
+  dplyr::select(TxAbs, TxPauv, NonDiplome, Txcho, Salairemoy, Cadre) %>%
+  ggpairs(
+    title = "Pairplot — Variables socio-économiques clés",
+    upper = list(continuous = wrap("cor", size = 3.5)),
+    lower = list(continuous = wrap("points", alpha = 0.5,
+                                   color = "#3B82F6", size = 1.5)),
+    diag  = list(continuous = wrap("densityDiag", fill = "#93C5FD"))
+  ) +
+  theme_minimal(base_size = 10)
+```
+
+**Interprétation :** Ce pairplot confirme la forte colinéarité entre `TxPauv`,
+`NonDiplome` et `Txcho` — ils forment un axe de précarité à résumer par ACP
+(étape 6).
+
+---
+
+# Variables compositionnelles (CSP)
+
+```{r compositional}
+df <- df %>%
+  mutate(somme_CSP = Ouvrier + Employe + PI + Cadre + Artisan + Agri)
+
+cat("Résumé de la somme des parts CSP :\n")
+summary(df$somme_CSP)
+
+ggplot(df, aes(x = somme_CSP)) +
+  geom_histogram(bins = 20, fill = "#8B5CF6", color = "white") +
+  geom_vline(xintercept = 100, color = "red", linetype = "dashed") +
+  labs(
+    title    = "Somme des parts CSP par département",
+    subtitle = "Valeur attendue ≈ 100 % (ligne rouge)",
+    x = "Somme des parts CSP (%)", y = "Fréquence"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+**Interprétation :** La somme des CSP n'atteint pas toujours exactement 100 %
+car certaines nomenclatures peuvent être incomplètes. Ces variables
+compositionnelles nécessiteront une **transformation log-ratio (ALR ou ILR)**
+avant modélisation (question 5).
+
+---
+
+# Synthèse
+
+```{r synthese}
+cor_df %>%
+  mutate(
+    Direction = ifelse(Corrélation > 0, "Positive ↑", "Négative ↓"),
+    Force     = case_when(
+      abs(Corrélation) >= 0.5 ~ "Forte",
+      abs(Corrélation) >= 0.3 ~ "Modérée",
+      TRUE                    ~ "Faible"
+    )
+  ) %>%
+  kable(caption = "Synthèse des corrélations avec TxAbs", digits = 3) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE) %>%
+  row_spec(which(abs(cor_df$Corrélation) >= 0.5), bold = TRUE,
+           background = "#DBEAFE")
+```
+
+## Conclusions de l'analyse exploratoire
+
+**Facteurs positivement associés à l'abstention :**
+`TxPauv`, 'Employe' et `TxCho` sont les prédicteurs les plus forts — précarité
+économique et faible niveau d'éducation réduisent la participation. `Txcho`
+et `HLM` renforcent cet effet.
+
+**Facteurs négativement associés à l'abstention :**
+`Agri` et `Ouvrier` — apparements ils sont impliquer politiquement
+
+**Points de vigilance pour la suite :**
+Forte multicolinéarité entre variables de précarité → ACP recommandée (étape 6).
+Variables CSP compositionnelles → transformation log-ratio nécessaire (étape 7).
+
+---
+# ── Résultats numériques complets pour la console ──────────────────────────
+```{r consoleLog}
+# 1. Corrélations avec TxAbs (triées)
+cat("\n=== CORRÉLATIONS AVEC TxAbs ===\n")
+cor_txabs_full <- cor(df %>% dplyr::select(all_of(c(vars_explic, "TxAbs"))),
+                      use = "pairwise.complete.obs")
+sort(cor_txabs_full["TxAbs", vars_explic], decreasing = TRUE) %>% print()
+
+# 2. Matrice de corrélation complète
+cat("\n=== MATRICE DE CORRÉLATION COMPLÈTE ===\n")
+round(cor_txabs_full, 3) %>% print()
+
+# 3. Statistiques descriptives
+cat("\n=== STATISTIQUES DESCRIPTIVES ===\n")
+df %>%
+  dplyr::select(all_of(c(vars_explic, "TxAbs"))) %>%
+  summary() %>%
+  print()
+
+# 4. Somme des CSP par département (vérification compositionnelle)
+cat("\n=== SOMME CSP (min/max/mean) ===\n")
+df %>%
+  mutate(somme_CSP = Ouvrier + Employe + PI + Cadre + Artisan + Agri) %>%
+  summarise(min = min(somme_CSP), mean = mean(somme_CSP), max = max(somme_CSP)) %>%
+  print()
+```
+
+# Session Info
+
+
+```{r session-info}
+sessionInfo()
+```

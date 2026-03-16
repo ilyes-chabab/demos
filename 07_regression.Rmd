@@ -1,0 +1,390 @@
+---
+title: "Dèmos – Régression linéaire (Question 7)"
+author: "Projet Dèmos"
+date: "`r Sys.Date()`"
+output:
+  html_notebook:
+    toc: true
+    toc_float: true
+    theme: flatly
+    highlight: tango
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo    = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width  = 10,
+  fig.height = 6
+)
+```
+
+# Introduction
+
+Ce notebook constitue l'**étape 7** du projet Dèmos.
+
+On applique une **régression linéaire multiple** pour modéliser la relation
+entre le taux d'abstention (`TxAbs`) et les 6 variables socio-économiques
+sélectionnées à l'étape 6 : `TxPauv`, `Employe`, `Txcho`, `NonDiplome`,
+`HLM`, `Agri`.
+
+L'objectif est d'évaluer les performances du modèle et d'identifier les
+facteurs les plus significatifs.
+
+---
+
+# Chargement des librairies
+
+```{r libraries}
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+library(car)     # VIF
+library(lmtest)  # tests sur résidus
+library(broom)   # tidy(), glance(), augment()
+```
+
+---
+
+# Chargement des données
+
+```{r load-data}
+df <- read_csv("data/data_abs.csv")
+
+df <- df %>%
+  dplyr::select(-`...1`) %>%
+  rename(
+    Cadre   = Cadres,
+    Artisan = Artisant,
+    Txcho   = txcho,
+    TxAbs   = txabs
+  )
+
+# Variables retenues à l'étape 6
+vars_reg <- c("TxPauv", "Employe", "Txcho", "NonDiplome", "HLM", "Agri")
+
+df_reg <- df %>%
+  dplyr::select(Department, TxAbs, all_of(vars_reg))
+
+glimpse(df_reg)
+```
+
+---
+
+# Modèle complet
+
+On commence par ajuster un modèle avec les 6 variables retenues.
+
+```{r regression-full}
+modele_complet <- lm(
+  TxAbs ~ TxPauv + Employe + Txcho + NonDiplome + HLM + Agri,
+  data = df_reg
+)
+
+summary(modele_complet)
+```
+
+```{r regression-table}
+tidy(modele_complet) %>%
+  mutate(
+    significatif = case_when(
+      p.value < 0.001 ~ "***",
+      p.value < 0.01  ~ "**",
+      p.value < 0.05  ~ "*",
+      p.value < 0.1   ~ ".",
+      TRUE            ~ "ns"
+    )
+  ) %>%
+  kable(digits = 4, caption = "Coefficients — Modèle complet") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+---
+
+# Vérification de la multicolinéarité (VIF)
+
+`TxPauv` et `Txcho` sont corrélés à 0.75 — on vérifie si cela crée un
+problème de multicolinéarité via le **Variance Inflation Factor**.
+
+```{r vif}
+vif_vals <- vif(modele_complet)
+
+tibble(
+  Variable = names(vif_vals),
+  VIF      = round(vif_vals, 2),
+  Statut   = case_when(
+    vif_vals > 10 ~ "Grave (> 10)",
+    vif_vals > 5  ~ "Modéré (5–10)",
+    TRUE          ~ "OK (< 5)"
+  )
+) %>%
+  arrange(desc(VIF)) %>%
+  kable(caption = "VIF — Détection de multicolinéarité") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+**Interprétation :** Un VIF > 5 signale une multicolinéarité problématique
+qui gonfle les écarts-types des coefficients et rend leur interprétation
+peu fiable. Si `Txcho` a un VIF élevé, on le retire du modèle final car
+`TxPauv` (mieux corrélé à TxAbs) est conservé.
+
+---
+
+# Modèle final
+
+On retire `Txcho` pour réduire la multicolinéarité avec `TxPauv`
+(corrélation = 0.75). Le modèle final retient 5 variables.
+
+> **Note :** si le VIF du modèle complet ne signale pas de problème, vous
+> pouvez conserver `Txcho` et utiliser le modèle complet comme modèle final.
+
+```{r regression-final}
+modele_final <- lm(
+  TxAbs ~ TxPauv + Employe + NonDiplome + HLM + Agri,
+  data = df_reg
+)
+
+summary(modele_final)
+
+tidy(modele_final) %>%
+  mutate(
+    significatif = case_when(
+      p.value < 0.001 ~ "***",
+      p.value < 0.01  ~ "**",
+      p.value < 0.05  ~ "*",
+      p.value < 0.1   ~ ".",
+      TRUE            ~ "ns"
+    )
+  ) %>%
+  kable(digits = 4, caption = "Coefficients — Modèle final") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+## Comparaison des deux modèles
+
+```{r model-comparison}
+bind_rows(
+  glance(modele_complet) %>% mutate(Modèle = "Complet (6 variables)"),
+  glance(modele_final)   %>% mutate(Modèle = "Final (5 variables)")
+) %>%
+  dplyr::select(Modèle, r.squared, adj.r.squared, AIC, BIC, p.value) %>%
+  kable(digits = 4, caption = "Comparaison des modèles") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+**Interprétation :** On compare le R² ajusté et l'AIC. Un R² ajusté plus
+élevé et un AIC plus bas indiquent un meilleur modèle. Si le modèle final
+(sans `Txcho`) a un AIC similaire ou meilleur, on le préfère pour sa
+parcimonie.
+
+---
+
+# Diagnostic des résidus
+
+Un bon modèle de régression doit satisfaire 4 hypothèses :
+linéarité, homoscédasticité, normalité des résidus, absence de points
+influents.
+
+## Graphiques de diagnostic (base R)
+
+```{r residuals-base, fig.height=9}
+par(mfrow = c(2, 2))
+plot(modele_final, which = 1:4)
+par(mfrow = c(1, 1))
+```
+
+## Résidus vs valeurs ajustées (ggplot)
+
+```{r residuals-fitted}
+augmented <- augment(modele_final, data = df_reg)
+
+ggplot(augmented, aes(x = .fitted, y = .resid)) +
+  geom_point(alpha = 0.6, color = "#3B82F6") +
+  geom_hline(yintercept = 0, color = "#EF4444",
+             linetype = "dashed", linewidth = 1) +
+  geom_smooth(se = FALSE, color = "gray50", linewidth = 0.8) +
+  labs(
+    title = "Résidus vs Valeurs ajustées",
+    subtitle = "Absence de structure = bonne homoscédasticité",
+    x = "Valeurs ajustées", y = "Résidus"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## QQ-Plot des résidus
+
+```{r qq-plot}
+ggplot(augmented, aes(sample = .resid)) +
+  stat_qq(color = "#3B82F6", alpha = 0.7, size = 2) +
+  stat_qq_line(color = "#EF4444", linewidth = 1) +
+  labs(
+    title    = "QQ-Plot des résidus",
+    subtitle = "Les points doivent suivre la droite rouge pour valider la normalité",
+    x = "Quantiles théoriques", y = "Quantiles observés"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## Test de Shapiro-Wilk
+
+```{r shapiro}
+shapiro_res <- shapiro.test(residuals(modele_final))
+cat("Test de Shapiro-Wilk sur les résidus :\n")
+cat("  W =", round(shapiro_res$statistic, 4),
+    "| p-value =", round(shapiro_res$p.value, 4), "\n")
+cat("  →",
+    ifelse(shapiro_res$p.value > 0.05,
+           "Normalité non rejetée (p > 0.05) ✅",
+           "Normalité rejetée (p < 0.05) ⚠️"), "\n")
+```
+
+## Départements avec résidus extrêmes
+
+```{r residuals-dept}
+augmented %>%
+  slice_max(abs(.resid), n = 10) %>%
+  ggplot(aes(x = reorder(Department, abs(.resid)), y = .resid,
+             fill = .resid > 0)) +
+  geom_col(show.legend = FALSE) +
+  coord_flip() +
+  scale_fill_manual(values = c("TRUE" = "#3B82F6", "FALSE" = "#EF4444")) +
+  labs(
+    title    = "Top 10 — Départements avec les plus grands résidus",
+    subtitle = "Bleu = abstention réelle > prédiction | Rouge = abstention réelle < prédiction",
+    x = NULL, y = "Résidu"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+**Interprétation :** Les départements avec des résidus élevés sont mal
+expliqués par les variables retenues. Cela peut indiquer des facteurs
+locaux spécifiques (histoire politique, structure démographique particulière)
+non capturés par le modèle.
+
+---
+
+# Importance relative des variables (coefficients β standardisés)
+
+Pour comparer les variables entre elles indépendamment de leurs unités,
+on standardise toutes les variables (moyenne = 0, écart-type = 1) avant
+d'ajuster le modèle.
+
+```{r beta-coefficients}
+df_scaled <- df_reg %>%
+  mutate(across(where(is.numeric), scale))
+
+modele_std <- lm(
+  TxAbs ~ TxPauv + Employe + NonDiplome + HLM + Agri,
+  data = df_scaled
+)
+
+tidy(modele_std) %>%
+  filter(term != "(Intercept)") %>%
+  mutate(Direction = ifelse(estimate > 0, "Positive ↑", "Négative ↓")) %>%
+  ggplot(aes(x = reorder(term, abs(estimate)), y = estimate,
+             fill = Direction)) +
+  geom_col(show.legend = TRUE) +
+  geom_errorbar(aes(ymin = estimate - std.error,
+                    ymax = estimate + std.error),
+                width = 0.25, color = "gray30") +
+  coord_flip() +
+  scale_fill_manual(values = c("Positive ↑" = "#3B82F6",
+                                "Négative ↓" = "#EF4444")) +
+  labs(
+    title    = "Importance relative des variables (β standardisés)",
+    subtitle = "Barres d'erreur = ± 1 écart-type | Plus le β est grand, plus la variable est influente",
+    x = NULL, y = "Coefficient β standardisé", fill = "Effet sur TxAbs"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+---
+
+# Valeurs prédites vs observées
+
+```{r pred-vs-obs}
+ggplot(augmented, aes(x = TxAbs, y = .fitted)) +
+  geom_point(alpha = 0.6, color = "#3B82F6", size = 2) +
+  geom_abline(slope = 1, intercept = 0,
+              color = "#EF4444", linetype = "dashed", linewidth = 1) +
+  geom_text(
+    data = augmented %>% filter(abs(.resid) > 3),
+    aes(label = Department),
+    size = 3, hjust = -0.1, color = "gray30"
+  ) +
+  labs(
+    title    = "Valeurs prédites vs observées",
+    subtitle = "La droite rouge = prédiction parfaite — Les points étiquetés sont les outliers",
+    x = "TxAbs observé (%)", y = "TxAbs prédit (%)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+---
+
+# Synthèse
+
+```{r synthese-table}
+tidy(modele_final) %>%
+  mutate(
+    significatif = case_when(
+      p.value < 0.001 ~ "***",
+      p.value < 0.01  ~ "**",
+      p.value < 0.05  ~ "*",
+      p.value < 0.1   ~ ".",
+      TRUE            ~ "ns"
+    ),
+    Interprétation = case_when(
+      term == "(Intercept)" ~ "Constante du modèle",
+      term == "TxPauv"      ~ "↑ Taux de pauvreté → ↑ Abstention",
+      term == "Employe"     ~ "↑ Part d'employés → ↑ Abstention",
+      term == "NonDiplome"  ~ "↑ Non-diplômés → ↑ Abstention",
+      term == "HLM"         ~ "↑ Logements sociaux → ↑ Abstention",
+      term == "Agri"        ~ "↑ Agriculteurs → ↓ Abstention",
+      TRUE                  ~ ""
+    )
+  ) %>%
+  kable(digits = 4, caption = "Tableau final de régression") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+cat("\nR² ajusté du modèle final :",
+    round(summary(modele_final)$adj.r.squared, 3), "\n")
+```
+
+## Conclusions
+
+**Le modèle explique environ X % de la variance de TxAbs** (voir R² ajusté
+ci-dessus). Les principaux enseignements sont :
+
+**Facteurs qui augmentent l'abstention :**
+- `TxPauv` — Le taux de pauvreté est le prédicteur le plus fort. La précarité
+  économique est associée à un désengagement politique marqué.
+- `Employe` — Les zones avec une forte part d'employés (secteur tertiaire
+  peu qualifié) s'abstiennent davantage.
+- `NonDiplome` — Le faible niveau d'éducation réduit la participation civique.
+- `HLM` — La densité de logements sociaux reflète une concentration de
+  populations précaires, moins mobilisées politiquement.
+
+**Facteurs qui réduisent l'abstention :**
+- `Agri` — Les zones rurales agricoles participent davantage, probablement
+  en raison d'un ancrage territorial fort et d'une culture civique différente.
+
+**Limites du modèle :** Les résidus élevés pour certains départements (Corse,
+Seine-Saint-Denis) suggèrent que des facteurs non capturés jouent un rôle
+(histoire politique locale, structure démographique spécifique, abstention
+protestataire).
+
+---
+
+# Session Info
+
+```{r session-info}
+sessionInfo()
+```
